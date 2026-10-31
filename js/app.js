@@ -1,0 +1,765 @@
+/* MATH 201 practice — screens, navigation and progress tracking. */
+(function () {
+  'use strict';
+
+  const app = document.getElementById('app');
+  const M = window.M201;
+  const MAX_TRIES = 2;
+
+  /* ---------- small helpers ---------- */
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const tex = (latex, display) => (window.katex ? katex.renderToString(latex, { throwOnError: false, displayMode: !!display }) : esc(latex));
+  function typeset(el) {
+    if (window.renderMathInElement) {
+      renderMathInElement(el, {
+        delimiters: [{ left: '\\[', right: '\\]', display: true }, { left: '\\(', right: '\\)', display: false }],
+        throwOnError: false,
+      });
+    }
+  }
+  const fmtTime = (ms) => {
+    const s = Math.round(ms / 1000);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return h ? `${h}h ${m}m` : m ? `${m}m ${String(r).padStart(2, '0')}s` : `${r}s`;
+  };
+  const padKey = (secId, qid) => `m201.pad.${secId}.${qid}`;
+
+  /* ---------- persisted progress ---------- */
+  const KEY = 'm201.v1';
+  const Store = {
+    data: { s: {} },
+    load() {
+      try { this.data = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { this.data = {}; }
+      if (!this.data.s) this.data.s = {};
+    },
+    save() { try { localStorage.setItem(KEY, JSON.stringify(this.data)); } catch (e) { /* storage unavailable */ } },
+    sec(id) { return this.data.s[id] || (this.data.s[id] = { q: {} }); },
+    peek(secId, qid) { const s = this.data.s[secId]; return s && s.q[qid]; },
+    q(secId, qid) {
+      const s = this.sec(secId);
+      return s.q[qid] || (s.q[qid] = { tries: 0, parts: {}, revealed: false, done: false, time: 0 });
+    },
+    reset(secId, qid, clearPad) {
+      const s = this.sec(secId);
+      delete s.q[qid];
+      if (clearPad) { try { localStorage.removeItem(padKey(secId, qid)); } catch (e) { /* ignore */ } }
+    },
+  };
+
+  function qStatus(st) {
+    if (!st) return 'todo';
+    if (st.done) return st.status === 'correct' ? (st.firstTry ? 'first' : 'second') : 'missed';
+    if (st.tries || st.revealed || Object.values(st.parts || {}).some((p) => p.self)) return 'progress';
+    return 'todo';
+  }
+  function sectionStats(sec) {
+    const c = { first: 0, second: 0, missed: 0, progress: 0, todo: 0, time: 0 };
+    sec.questions.forEach((q) => {
+      const st = Store.peek(sec.id, q.id);
+      c[qStatus(st)]++;
+      if (st) c.time += st.time || 0;
+    });
+    c.total = sec.questions.length;
+    c.done = c.first + c.second + c.missed;
+    c.correct = c.first + c.second;
+    return c;
+  }
+
+  /* ---------- theme ---------- */
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+  function applyTheme() {
+    document.documentElement.dataset.theme = Store.data.theme || (darkQuery.matches ? 'dark' : 'light');
+  }
+  darkQuery.addEventListener && darkQuery.addEventListener('change', () => { if (!Store.data.theme) { applyTheme(); rerenderFigures(); } });
+  const ICON_SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  const ICON_MOON = '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>';
+
+  function topbar(crumb) {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    return `<header class="topbar">
+      <a class="brand" href="#/"><span class="logo">∂</span><span class="brand-t">MATH 201 <b>Practice</b></span></a>
+      <div class="crumb">${crumb || ''}</div>
+      <button type="button" class="iconbtn theme-toggle" aria-label="Switch to ${dark ? 'light' : 'dark'} mode">${dark ? ICON_SUN : ICON_MOON}</button>
+    </header>`;
+  }
+  app.addEventListener('click', (e) => {
+    if (!e.target.closest('.theme-toggle')) return;
+    Store.data.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    Store.save();
+    applyTheme();
+    const btn = app.querySelector('.theme-toggle');
+    const dark = Store.data.theme === 'dark';
+    btn.innerHTML = dark ? ICON_SUN : ICON_MOON;
+    btn.setAttribute('aria-label', `Switch to ${dark ? 'light' : 'dark'} mode`);
+    rerenderFigures();
+  });
+
+  /* ---------- figures ---------- */
+  let activeFigs = [];
+  function renderFigure(el, spec) {
+    activeFigs.push({ el, spec });
+    return window.Plots.render(el, spec);
+  }
+  /* Several small graphs side by side (e.g. "match the equation with its graph"). */
+  const figGrid = (figs, key) => `<div class="figgrid">${figs.map((f, i) => `
+    <figure class="figcell"><div class="figure small" data-fig="${key}${i}"></div>${f.label ? `<figcaption>${f.label}</figcaption>` : ''}</figure>`).join('')}</div>`;
+  async function renderFigGrid(root, figs, key) {
+    for (let i = 0; i < figs.length; i++) {
+      const el = root.querySelector(`[data-fig="${key}${i}"]`);
+      if (!el || !el.isConnected) return;
+      await renderFigure(el, Object.assign({ small: true }, figs[i].spec));
+    }
+  }
+  function releaseFigures() {
+    // Free WebGL contexts; tablets only allow a handful at once.
+    if (window.Plotly) activeFigs.forEach(({ el }) => { try { window.Plotly.purge(el); } catch (e) { /* ignore */ } });
+    activeFigs = [];
+  }
+  function rerenderFigures() {
+    activeFigs.forEach(({ el, spec }) => { if (el.isConnected && window.Plotly) { window.Plotly.purge(el); window.Plots.render(el, spec); } });
+  }
+
+  /* ---------- math input fields ---------- */
+  let mathReadyP = null;
+  function mathReady() {
+    if (!mathReadyP) {
+      mathReadyP = Promise.race([
+        customElements.whenDefined('math-field').then(() => {
+          if (window.MathfieldElement) window.MathfieldElement.soundsDirectory = null;
+          return true;
+        }),
+        new Promise((r) => setTimeout(() => r(false), 6000)),
+      ]);
+    }
+    return mathReadyP;
+  }
+  function makeField(cls, ml) {
+    if (ml) {
+      const mf = document.createElement('math-field');
+      mf.className = 'mf ' + cls;
+      return mf;
+    }
+    const inp = document.createElement('input');
+    inp.className = 'mf mf-plain ' + cls;
+    inp.autocomplete = 'off';
+    inp.spellcheck = false;
+    inp.setAttribute('autocapitalize', 'off');
+    return inp;
+  }
+
+  function buildInput(part, holder, ml, onInput) {
+    const a = part.answer;
+    const fields = [];
+    const choiceBtns = [];
+    let choiceIdx = null;
+    const field = (cls) => { const f = makeField(cls, ml); fields.push(f); return f; };
+    const span = (html, cls) => { const s = document.createElement('span'); s.className = cls || 'pre'; s.innerHTML = html; return s; };
+    const row = (kids, cls) => { const d = document.createElement('div'); d.className = 'irow ' + (cls || ''); kids.forEach((k) => d.append(k)); return d; };
+
+    switch (a.type) {
+      case 'choice': {
+        const wrap = document.createElement('div');
+        wrap.className = 'choices';
+        a.options.forEach((o, oi) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'choice';
+          b.innerHTML = o;
+          b.addEventListener('click', () => {
+            choiceIdx = oi;
+            choiceBtns.forEach((x, xi) => x.classList.toggle('sel', xi === oi));
+            onInput();
+          });
+          choiceBtns.push(b);
+          wrap.append(b);
+        });
+        holder.append(wrap);
+        break;
+      }
+      case 'number':
+      case 'expr': {
+        const f = field(a.type === 'expr' ? 'w-wide' : 'w-num');
+        holder.append(row([
+          ...(a.prefix ? [span(tex(a.prefix))] : []),
+          f,
+          ...(a.unit === 'deg' ? [span('degrees', 'post')] : []),
+          ...(a.suffix ? [span(tex(a.suffix), 'post')] : []),
+        ]));
+        if (a.allowDNE) {
+          const dne = document.createElement('button');
+          dne.type = 'button';
+          dne.className = 'btn small ghost dne-btn';
+          dne.textContent = 'Does not exist';
+          dne.addEventListener('click', () => { if (f.readOnly) return; f.value = ml ? '\\text{DNE}' : 'DNE'; onInput(); });
+          holder.append(dne);
+        }
+        break;
+      }
+      case 'differential': {
+        const kids = [span(tex(a.lhs + '='))];
+        (a.dvars || a.vars).forEach((v, k) => {
+          if (k) kids.push(span('+'));
+          kids.push(field('w-diff'));
+          kids.push(span(tex('\\,d' + v), 'post'));
+        });
+        holder.append(row(kids));
+        break;
+      }
+      case 'equation':
+      case 'region':
+      case 'interval':
+        holder.append(row([...(a.prefix ? [span(tex(a.prefix))] : []), field('w-full')]));
+        break;
+      case 'vector':
+      case 'point': {
+        const [l, r] = a.type === 'vector' ? ['\\langle', '\\rangle'] : ['(', ')'];
+        const n = (a.value || (a.line && a.line.p) || [0, 0, 0]).length;
+        const kids = [span(tex((a.prefix || '') + l))];
+        for (let k = 0; k < n; k++) { if (k) kids.push(span(',')); kids.push(field('w-s')); }
+        kids.push(span(tex(r)));
+        holder.append(row(kids, 'tuple'));
+        break;
+      }
+      case 'line':
+        ['x', 'y', 'z'].forEach((v) => holder.append(row([span(tex(v + ' =')), field('w-wide')])));
+        break;
+      case 'symmetric':
+      case 'plane':
+        holder.append(row([field('w-full')]));
+        break;
+    }
+    fields.forEach((f) => f.addEventListener('input', onInput));
+    if (a.placeholder && fields[0] && !ml) fields[0].placeholder = a.placeholder;
+
+    return {
+      type: a.type,
+      get() { return a.type === 'choice' ? [choiceIdx] : fields.map((f) => String(f.value || '').trim()); },
+      set(vals) {
+        if (!vals) return;
+        if (a.type === 'choice') {
+          choiceIdx = vals[0];
+          choiceBtns.forEach((x, xi) => x.classList.toggle('sel', xi === choiceIdx));
+        } else fields.forEach((f, i) => { if (vals[i] != null) f.value = vals[i]; });
+      },
+      lock(on) {
+        fields.forEach((f) => { f.readOnly = on; f.classList.toggle('locked', on); });
+        choiceBtns.forEach((b) => { b.disabled = on; });
+        holder.querySelectorAll('.dne-btn').forEach((b) => { b.hidden = on; });
+      },
+      empty() { return a.type === 'choice' ? choiceIdx == null : fields.some((f) => !String(f.value || '').trim()); },
+      showCorrect() {
+        if (a.type !== 'choice') return;
+        choiceBtns.forEach((b, i) => {
+          b.classList.toggle('right', i === a.correct);
+          b.classList.toggle('wrong', i === choiceIdx && i !== a.correct);
+        });
+      },
+    };
+  }
+
+  function answerDisplay(a) {
+    const note = (t) => ` <span class="muted small">(${t})</span>`;
+    switch (a.type) {
+      case 'choice': return `<b>${a.options[a.correct]}</b>`;
+      case 'number': return a.dne ? '<b>The limit does not exist.</b>' : `\\(${a.display}\\)`;
+      case 'expr': return `\\(${a.display}\\)` + note('equivalent forms are accepted');
+      case 'equation': return `\\(${a.display}\\)` + note('equivalent forms are accepted');
+      case 'region': return `\\(${a.display}\\)` + note('any equivalent description is accepted');
+      case 'differential': return `\\(${a.display}\\)` + note('equivalent forms are accepted');
+      case 'interval': return `\\(${a.display}\\)`;
+      case 'vector': return `\\(${a.display}\\)` + (a.mode === 'parallel' ? note('any nonzero multiple is correct') : a.mode === 'unit' ? note('its negative is also correct') : a.mode === 'direction' ? note('any positive multiple is correct') : '');
+      case 'point': return `\\(${a.display}\\)` + (a.mode === 'onLine' ? note('any point on the line is correct') : '');
+      case 'line': return `\\(${a.display}\\)` + note('equivalent forms are accepted');
+      case 'symmetric': return `\\(${a.display}\\)` + note('equivalent forms are accepted');
+      case 'plane': return `\\(${a.display}\\)` + note('any nonzero multiple is correct');
+      case 'self': return a.model;
+    }
+    return '';
+  }
+
+  /* ---------- views ---------- */
+  let cleanup = null;
+  let flushHook = null; // saves in-progress work when the tab is hidden or closed
+
+  function route() {
+    if (cleanup) { cleanup(); cleanup = null; }
+    releaseFigures();
+    const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+    const sec = parts[0] === 's' ? M.sections[parts[1]] : null;
+    if (sec && parts[2] === 'q') {
+      const idx = Math.min(sec.questions.length - 1, Math.max(0, (parseInt(parts[3], 10) || 1) - 1));
+      renderQuestion(sec, idx);
+    } else if (sec && parts[2] === 'results') renderResults(sec);
+    else if (sec) renderIntro(sec);
+    else renderHome();
+    window.scrollTo(0, 0);
+  }
+
+  function ring(pct, size) {
+    const r = 15.5, c = 2 * Math.PI * r;
+    return `<svg class="ring" viewBox="0 0 36 36" width="${size}" height="${size}" aria-hidden="true">
+      <circle cx="18" cy="18" r="${r}" class="ring-bg"/>
+      <circle cx="18" cy="18" r="${r}" class="ring-fg" stroke-dasharray="${(pct / 100) * c} ${c}" transform="rotate(-90 18 18)"/>
+    </svg>`;
+  }
+
+  function renderHome() {
+    let solved = 0, total = 0;
+    const chapters = M.chapters.map((ch) => {
+      const cards = ch.sections.map((meta) => {
+        const sec = M.sections[meta.id];
+        total += meta.count;
+        if (!sec) {
+          return `<div class="scard soon" aria-disabled="true">
+            <div class="snum">${meta.id}</div>
+            <div class="stitle">${esc(meta.title)}</div>
+            <div class="smeta">${meta.count} problems</div>
+            <div class="soon-tag">Coming soon</div>
+          </div>`;
+        }
+        const s = sectionStats(sec);
+        solved += s.done;
+        const pct = Math.round((s.done / s.total) * 100);
+        const status = s.done === s.total ? `Score ${Math.round((s.correct / s.total) * 100)}%` : s.done ? `${s.done} / ${s.total} done` : 'Not started';
+        return `<a class="scard" href="#/s/${sec.id}">
+          <div class="snum">${sec.id}</div>
+          <div class="stitle">${esc(sec.title)}</div>
+          <div class="smeta">${s.total} problems</div>
+          <div class="sbar"><span style="width:${pct}%"></span></div>
+          <div class="sstat">${status}</div>
+        </a>`;
+      }).join('');
+      return `<section class="chapter ch${ch.chapter}">
+        <h2><span class="chip">Chapter ${ch.chapter}</span>${esc(ch.title)}</h2>
+        <div class="sgrid">${cards}</div>
+      </section>`;
+    }).join('');
+    const pct = total ? Math.round((solved / total) * 100) : 0;
+
+    app.innerHTML = `${topbar('')}
+      <main class="page home">
+        <section class="hero">
+          <div>
+            <div class="eyebrow">Major Exam 2 · Suggested problems</div>
+            <h1>Practice it. Check it. Learn from every step.</h1>
+            <p class="lede">Work each problem on the writing pad with your pen, type the final answer, and get instant feedback — with a worked solution whenever you need it.</p>
+          </div>
+          <div class="hero-ring">${ring(pct, 96)}<div class="hero-ring-t"><b>${solved}</b><span>of ${total} done</span></div></div>
+        </section>
+        <ol class="howto">
+          <li><span>1</span>Pick a section and skim the quick ideas</li>
+          <li><span>2</span>Solve on the pad — Apple Pencil, S Pen or finger</li>
+          <li><span>3</span>Enter the final answer: one retry, then the full solution</li>
+        </ol>
+        ${chapters}
+        <section class="chapter">
+          <h2><span class="chip chip-alt">All sections</span>Exam mix</h2>
+          <div class="scard soon wide" aria-disabled="true">
+            <div class="snum">∑</div>
+            <div class="stitle">Timed mix of problems from every section — a Major 2 rehearsal</div>
+            <div class="soon-tag">Coming soon</div>
+          </div>
+        </section>
+        <footer class="foot">Problems are from the course textbook (Larson, <i>Calculus</i>, Chapters 11 &amp; 13). Worked solutions are written for study use. Your progress is saved on this device only.</footer>
+      </main>`;
+  }
+
+  function firstOpenIndex(sec) {
+    const i = sec.questions.findIndex((q) => { const s = qStatus(Store.peek(sec.id, q.id)); return s === 'todo' || s === 'progress'; });
+    return i;
+  }
+
+  function renderIntro(sec) {
+    const s = sectionStats(sec);
+    const open = firstOpenIndex(sec);
+    let cta;
+    if (!s.done && !s.progress) cta = `<a class="btn primary lg" href="#/s/${sec.id}/q/1">Start practising →</a>`;
+    else if (open >= 0) cta = `<a class="btn primary lg" href="#/s/${sec.id}/q/${open + 1}">Continue · question ${open + 1} →</a><a class="btn ghost" href="#/s/${sec.id}/results">Progress so far</a>`;
+    else cta = `<a class="btn primary lg" href="#/s/${sec.id}/results">See your results →</a><a class="btn ghost" href="#/s/${sec.id}/q/1">Go through again</a>`;
+
+    const list = sec.questions.map((q, i) => {
+      const st = qStatus(Store.peek(sec.id, q.id));
+      const label = { first: 'Correct', second: '2nd try', missed: 'Review', progress: 'In progress', todo: '' }[st];
+      return `<li><a href="#/s/${sec.id}/q/${i + 1}"><span class="qi">${i + 1}</span><span class="ql">${esc(q.label)}</span><span class="qt">${esc(q.topic)}</span>${label ? `<span class="badge b-${st}">${label}</span>` : ''}</a></li>`;
+    }).join('');
+
+    app.innerHTML = `${topbar(`<span>${sec.id} · ${esc(sec.title)}</span>`)}
+      <main class="page intro">
+        <a class="backlink" href="#/">← All sections</a>
+        <div class="intro-head">
+          <div class="snum big">${sec.id}</div>
+          <div>
+            <div class="eyebrow">Chapter ${sec.chapter} · ${esc(sec.chapterTitle)}</div>
+            <h1>${esc(sec.title)}</h1>
+            <p class="muted">${s.total} problems · instant checking · worked solutions</p>
+          </div>
+        </div>
+        <h2 class="h-sm">Quick ideas for this section</h2>
+        <div class="ideas">${sec.ideas.map((it) => `<div class="idea"><div class="idea-t">${it.t}</div><div class="idea-b">${it.b}</div></div>`).join('')}</div>
+        <div class="cta-row">${cta}</div>
+        <h2 class="h-sm">Problems</h2>
+        <ol class="qlist">${list}</ol>
+      </main>`;
+    typeset(app);
+  }
+
+  function renderQuestion(sec, idx) {
+    const q = sec.questions[idx];
+    const st = Store.q(sec.id, q.id);
+    const total = sec.questions.length;
+    const autoIdx = [], selfIdx = [];
+    q.parts.forEach((p, i) => (p.answer.type === 'self' ? selfIdx : autoIdx).push(i));
+    const ps = (i) => st.parts[i] || (st.parts[i] = {});
+    const dotCls = (qq) => 'd-' + qStatus(Store.peek(sec.id, qq.id));
+
+    const partShell = (p, i) => `
+      <div class="part" data-pi="${i}">
+        ${p.label ? `<div class="plabel">${p.label}</div>` : ''}
+        <div class="pbody">
+          ${p.prompt ? `<div class="pprompt">${p.prompt}</div>` : ''}
+          <div class="pinput"></div>
+          <div class="pfeed"></div>
+        </div>
+      </div>`;
+
+    app.innerHTML = `${topbar(`<a href="#/s/${sec.id}">${sec.id} · ${esc(sec.title)}</a>`)}
+      <div class="qprogress">
+        <div class="qprog-top">
+          <span>Question <b>${idx + 1}</b> of ${total}</span>
+          <span class="qprog-right"><span class="qtimer" title="Time on this question"></span><a href="#/s/${sec.id}/results">Results</a></span>
+        </div>
+        <div class="dots">${sec.questions.map((qq, i) => `<a href="#/s/${sec.id}/q/${i + 1}" class="dot ${dotCls(qq)}${i === idx ? ' cur' : ''}" aria-label="Question ${i + 1}"></a>`).join('')}</div>
+      </div>
+      <main class="page qpage">
+        <article class="card qcard">
+          <div class="qmeta"><span class="tag">${esc(q.label)}</span><span class="topic">${esc(q.topic)}</span></div>
+          ${q.instr ? `<p class="instr">${q.instr}</p>` : ''}
+          <div class="statement">${q.statement}</div>
+          ${q.figure ? '<div class="figure" data-fig="q"></div>' : ''}
+          ${q.figures ? figGrid(q.figures, 'q') : ''}
+        </article>
+        <section class="card padcard">
+          <div class="card-h"><h3>Your work</h3><span class="muted small">Saved automatically</span></div>
+          <div class="padmount"></div>
+        </section>
+        <section class="card anscard">
+          <div class="card-h"><h3>Final answer</h3><span class="tries muted small"></span></div>
+          <div class="parts">${q.parts.map(partShell).join('')}</div>
+          <div class="feedback" role="status" aria-live="polite" hidden></div>
+          <div class="actions">
+            <button type="button" class="btn primary check">Check answer</button>
+            <button type="button" class="btn ghost reveal">Show solution</button>
+          </div>
+        </section>
+        <section class="card solcard" hidden></section>
+        <nav class="qnav">
+          ${idx > 0 ? `<a class="btn ghost" href="#/s/${sec.id}/q/${idx}">← Previous</a>` : '<span></span>'}
+          ${idx < total - 1 ? `<a class="btn primary" href="#/s/${sec.id}/q/${idx + 2}">Next question →</a>` : `<a class="btn primary" href="#/s/${sec.id}/results">See results →</a>`}
+        </nav>
+      </main>`;
+
+    const $ = (sel) => app.querySelector(sel);
+    const checkBtn = $('.check'), revealBtn = $('.reveal'), fb = $('.feedback'), sol = $('.solcard'), triesEl = $('.tries');
+    const partEl = (i) => app.querySelector(`.part[data-pi="${i}"]`);
+
+    const pad = new window.WritingPad($('.padmount'), {
+      key: padKey(sec.id, q.id),
+      headHTML: `<div class="pad-q"><span class="tag">${esc(q.label)}</span>${q.instr ? `<span class="instr">${q.instr}</span>` : ''}<div class="statement">${q.statement}</div></div>`,
+    });
+    typeset(app);
+    if (q.figure) renderFigure($('[data-fig="q"]'), q.figure);
+    if (q.figures) renderFigGrid(app, q.figures, 'q');
+
+    // Timer for this question.
+    const enteredAt = Date.now();
+    const timerEl = $('.qtimer');
+    const tick = () => { timerEl.textContent = '⏱ ' + fmtTime((st.time || 0) + (st.done ? 0 : Date.now() - enteredAt)); };
+    tick();
+    const timer = setInterval(tick, 1000);
+    let saveDraft = 0;
+
+    flushHook = () => { pad.flushSave(); Store.save(); };
+    cleanup = () => {
+      flushHook = null;
+      clearInterval(timer);
+      clearTimeout(saveDraft);
+      if (!st.done) st.time = (st.time || 0) + Math.min(Date.now() - enteredAt, 30 * 60 * 1000);
+      Store.save();
+      pad.destroy();
+    };
+
+    function autoFinal() {
+      return autoIdx.every((i) => ps(i).ok === true) || st.tries >= MAX_TRIES || st.revealed;
+    }
+    function finalize() {
+      if (st.done || !autoFinal() || !selfIdx.every((i) => ps(i).self)) return;
+      const allOk = autoIdx.every((i) => ps(i).ok === true) && selfIdx.every((i) => ps(i).self === 'got');
+      if (!st.done) st.time = (st.time || 0) + (Date.now() - enteredAt);
+      st.done = true;
+      st.status = allOk ? 'correct' : 'missed';
+      st.firstTry = allOk && st.tries <= 1 && !st.revealed;
+      Store.save();
+      const dot = app.querySelectorAll('.dot')[idx];
+      dot.className = 'dot cur d-' + qStatus(st);
+      tick();
+    }
+
+    function message(kind, html) {
+      fb.hidden = !html;
+      fb.className = 'feedback fb-' + kind;
+      fb.innerHTML = html || '';
+    }
+
+    function restoreMessage() {
+      if (st.done) {
+        if (st.status === 'correct') message('ok', st.firstTry ? '✓ Correct!' : '✓ Correct on your second try.');
+        else message('bad', st.revealed && st.tries < MAX_TRIES && !autoIdx.every((i) => ps(i).ok) ? 'Solution shown — study the steps, then retry it later from your results page.' : 'Not this time — compare with the correct answer and the worked solution below.');
+      } else if (autoIdx.length && autoIdx.every((i) => ps(i).ok === true) && st.tries) {
+        message('ok', '✓ Your answers are correct. Now mark the self-check part(s).');
+      } else if (st.tries === 1 && !st.revealed) {
+        message('warn', 'Not quite — you have <b>one more try</b>. Correct parts are locked in.');
+      }
+    }
+
+    let solVisible = false;
+    let solBuilt = false;
+    function showSolution(visible, scroll) {
+      solVisible = visible;
+      sol.hidden = !visible;
+      if (visible && !solBuilt) {
+        solBuilt = true;
+        const answers = q.parts.map((p) => `<div class="ans-row">${p.label ? `<span class="plabel sm">${p.label}</span>` : ''}<div>${answerDisplay(p.answer)}</div></div>`).join('');
+        sol.innerHTML = `
+          <div class="card-h"><h3>Worked solution</h3></div>
+          <div class="ansbox"><div class="ansbox-t">Correct answer</div>${answers}</div>
+          <ol class="steps">${q.solution.steps.map((s, i) => `<li><div class="stepn">${i + 1}</div><div class="stepb">${s}</div></li>`).join('')}</ol>
+          ${q.solution.figure ? `<div class="figure" data-fig="sol"></div>` : ''}
+          ${q.solution.figures ? figGrid(q.solution.figures, 's') : ''}
+          ${q.solution.figCaption ? `<p class="figcap">${q.solution.figCaption}</p>` : ''}`;
+        typeset(sol);
+        if (q.solution.figure) renderFigure(sol.querySelector('[data-fig="sol"]'), q.solution.figure);
+        if (q.solution.figures) renderFigGrid(sol, q.solution.figures, 's');
+      }
+      if (visible && scroll) sol.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      sync();
+    }
+
+    function sync() {
+      const fin = autoFinal();
+      triesEl.textContent = autoIdx.length && !fin ? `Attempt ${Math.min(st.tries + 1, MAX_TRIES)} of ${MAX_TRIES}` : '';
+      autoIdx.forEach((i) => {
+        const P = ps(i), ctl = ctrls[i], el = partEl(i);
+        if (!ctl) return;
+        const locked = P.ok === true || fin;
+        ctl.lock(locked);
+        el.classList.toggle('ok', P.ok === true);
+        el.classList.toggle('bad', P.ok === false);
+        el.querySelector('.pfeed').textContent = P.msg || '';
+        if (fin) ctl.showCorrect();
+      });
+      checkBtn.hidden = !autoIdx.length || fin;
+      revealBtn.textContent = st.done || fin ? (solVisible ? 'Hide solution' : 'View worked solution') : 'Show solution';
+    }
+
+    // Build answer inputs (MathLive when available, plain inputs otherwise).
+    const ctrls = {};
+    mathReady().then((ml) => {
+      if (!app.contains(checkBtn)) return; // navigated away
+      autoIdx.forEach((i) => {
+        const p = q.parts[i];
+        const holder = partEl(i).querySelector('.pinput');
+        ctrls[i] = buildInput(p, holder, ml, () => {
+          ps(i).d = ctrls[i].get();
+          clearTimeout(saveDraft);
+          saveDraft = setTimeout(() => Store.save(), 500);
+        });
+        ctrls[i].set(ps(i).v || ps(i).d);
+        typeset(holder); // math inside choice buttons and labels
+      });
+      if (ml) {
+        app.querySelectorAll('math-field').forEach((mf) => {
+          mf.setAttribute('aria-label', 'Answer');
+          mf.mathVirtualKeyboardPolicy = 'auto';
+        });
+      }
+      selfIdx.forEach((i) => buildSelf(i));
+      sync();
+    });
+
+    function buildSelf(i) {
+      const p = q.parts[i];
+      const holder = partEl(i).querySelector('.pinput');
+      holder.innerHTML = `
+        <div class="selfbox">
+          <button type="button" class="btn ghost small show-model">Show model answer</button>
+          <div class="model" hidden><div class="model-t">Model answer</div>${p.answer.model}${p.answer.figure ? '<div class="figure" data-fig="m"></div>' : ''}</div>
+          <div class="selfmark" hidden>
+            <span class="muted small">Compare with your work. How did you do?</span>
+            <button type="button" class="btn small okbtn" data-m="got">✓ I got it</button>
+            <button type="button" class="btn small badbtn" data-m="missed">✗ I missed it</button>
+          </div>
+        </div>`;
+      const model = holder.querySelector('.model'), mark = holder.querySelector('.selfmark'), showBtn = holder.querySelector('.show-model');
+      let figDone = false;
+      const open = () => {
+        model.hidden = false;
+        showBtn.hidden = true;
+        mark.hidden = !!ps(i).self;
+        if (!figDone && p.answer.figure) { figDone = true; renderFigure(model.querySelector('[data-fig="m"]'), p.answer.figure); }
+        const el = partEl(i);
+        el.classList.toggle('ok', ps(i).self === 'got');
+        el.classList.toggle('bad', ps(i).self === 'missed');
+        el.querySelector('.pfeed').textContent = ps(i).self ? (ps(i).self === 'got' ? 'You marked this as correct.' : 'You marked this for review.') : '';
+      };
+      typeset(model);
+      showBtn.addEventListener('click', open);
+      mark.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-m]');
+        if (!b) return;
+        ps(i).self = b.dataset.m;
+        Store.save();
+        open();
+        finalize();
+        restoreMessage();
+        if (st.done && st.status !== 'correct') showSolution(true, false);
+        sync();
+      });
+      if (ps(i).self || st.revealed || (autoIdx.length && autoFinal() && autoIdx.some((j) => ps(j).ok !== true))) open();
+    }
+
+    checkBtn.addEventListener('click', () => {
+      const pending = autoIdx.filter((i) => ps(i).ok !== true);
+      if (pending.some((i) => !ctrls[i] || ctrls[i].empty())) {
+        message('warn', 'Fill in every answer box first (or use “Show solution”).');
+        return;
+      }
+      const results = {};
+      for (const i of pending) {
+        const vals = ctrls[i].get();
+        try {
+          results[i] = window.Checkers.check(q.parts[i].answer, vals);
+        } catch (err) {
+          if (err instanceof window.Checkers.UserError) {
+            const el = partEl(i);
+            el.classList.remove('ok');
+            el.classList.add('bad');
+            el.querySelector('.pfeed').textContent = err.message;
+            message('warn', "Part of your answer couldn't be read — fix it and check again. This didn't use up a try.");
+            return;
+          }
+          throw err;
+        }
+        results[i].vals = vals;
+      }
+      st.tries++;
+      for (const i of pending) {
+        const P = ps(i);
+        P.v = results[i].vals;
+        P.ok = !!results[i].ok;
+        P.msg = results[i].msg || (P.ok ? '' : st.tries >= MAX_TRIES ? '' : 'Not correct yet.');
+      }
+      const allAuto = autoIdx.every((i) => ps(i).ok === true);
+      if (allAuto) {
+        if (selfIdx.length) {
+          message('ok', '✓ Your answers are correct. Now mark the self-check part(s).');
+          selfIdx.forEach((i) => partEl(i).querySelector('.show-model') && partEl(i).querySelector('.show-model').click());
+        }
+      } else if (st.tries >= MAX_TRIES) {
+        if (selfIdx.length) selfIdx.forEach((i) => partEl(i).querySelector('.show-model') && partEl(i).querySelector('.show-model').click());
+      }
+      finalize();
+      restoreMessage();
+      Store.save();
+      sync();
+      if (!allAuto && st.tries >= MAX_TRIES) showSolution(true, true);
+      if (st.done && st.status === 'correct') fb.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+
+    revealBtn.addEventListener('click', () => {
+      if (st.done || autoFinal()) { showSolution(!solVisible, !solVisible); return; }
+      st.revealed = true;
+      autoIdx.forEach((i) => { if (ps(i).ok !== true) { ps(i).ok = false; ps(i).msg = ''; } });
+      selfIdx.forEach((i) => { const b = partEl(i).querySelector('.show-model'); if (b && !b.hidden) b.click(); });
+      finalize();
+      restoreMessage();
+      if (!st.done) message('bad', 'Solution shown. Mark the self-check part(s) to finish this question.');
+      Store.save();
+      showSolution(true, true);
+    });
+
+    restoreMessage();
+    if (st.done ? st.status !== 'correct' : autoFinal() && st.tries > 0 && !autoIdx.every((i) => ps(i).ok === true)) showSolution(true, false);
+    else if (st.revealed) showSolution(true, false);
+  }
+
+  function renderResults(sec) {
+    const s = sectionStats(sec);
+    const pct = Math.round((s.correct / s.total) * 100);
+    const rows = sec.questions.map((q, i) => ({ q, i, st: qStatus(Store.peek(sec.id, q.id)) }));
+    const review = rows.filter((r) => r.st === 'missed' || r.st === 'second');
+    const open = rows.filter((r) => r.st === 'todo' || r.st === 'progress');
+    const missed = rows.filter((r) => r.st === 'missed');
+    const item = (r) => `<li><a href="#/s/${sec.id}/q/${r.i + 1}"><span class="qi">${r.i + 1}</span><span class="ql">${esc(r.q.label)}</span><span class="qt">${esc(r.q.topic)}</span><span class="badge b-${r.st}">${{ missed: 'Missed', second: '2nd try', todo: 'Not tried', progress: 'Unfinished' }[r.st]}</span></a></li>`;
+    const verdict = !s.done ? 'Nothing answered yet'
+      : open.length ? `${s.done} of ${s.total} answered — keep going!`
+      : pct >= 90 ? 'Excellent work!' : pct >= 70 ? 'Solid — review the few below.' : pct >= 50 ? 'Getting there — the review list is your next step.' : 'Keep going — review the solutions, then retry.';
+
+    app.innerHTML = `${topbar(`<a href="#/s/${sec.id}">${sec.id} · ${esc(sec.title)}</a>`)}
+      <main class="page results">
+        <a class="backlink" href="#/s/${sec.id}">← ${sec.id} overview</a>
+        <section class="card res-hero">
+          <div class="res-ring">${ring(pct, 132)}<div class="res-ring-t"><b>${pct}%</b><span>${s.correct} / ${s.total}</span></div></div>
+          <div class="res-main">
+            <div class="eyebrow">${sec.id} · ${esc(sec.title)}</div>
+            <h1>${verdict}</h1>
+            <div class="stats">
+              <div class="stat s-first"><b>${s.first}</b><span>Correct first try</span></div>
+              <div class="stat s-second"><b>${s.second}</b><span>Correct on 2nd try</span></div>
+              <div class="stat s-missed"><b>${s.missed}</b><span>Missed</span></div>
+              <div class="stat"><b>${s.todo + s.progress}</b><span>Not finished</span></div>
+            </div>
+            <p class="muted small">Time spent: ${fmtTime(s.time)}</p>
+          </div>
+        </section>
+        ${review.length ? `<h2 class="h-sm">Questions to review</h2><ol class="qlist">${review.map(item).join('')}</ol>` : s.done ? '<p class="card pad-msg">No mistakes to review. 🎉</p>' : ''}
+        ${open.length ? `<h2 class="h-sm">Not finished yet</h2><ol class="qlist">${open.map(item).join('')}</ol>` : ''}
+        <div class="cta-row">
+          ${open.length ? `<a class="btn primary lg" href="#/s/${sec.id}/q/${open[0].i + 1}">Continue · question ${open[0].i + 1} →</a>` : ''}
+          ${missed.length ? `<button type="button" class="btn ${open.length ? 'ghost' : 'primary lg'} retry">Retry the ${missed.length} missed</button>` : ''}
+          <button type="button" class="btn ghost restart">Restart section</button>
+          <a class="btn ghost" href="#/">All sections</a>
+        </div>
+      </main>`;
+
+    const retry = app.querySelector('.retry');
+    if (retry) {
+      retry.addEventListener('click', () => {
+        missed.forEach((r) => Store.reset(sec.id, r.q.id, false));
+        Store.save();
+        location.hash = `#/s/${sec.id}/q/${missed[0].i + 1}`;
+      });
+    }
+    app.querySelector('.restart').addEventListener('click', () => {
+      if (!confirm('Restart ' + sec.id + '? This clears your answers and your pad work for this section.')) return;
+      sec.questions.forEach((q) => Store.reset(sec.id, q.id, true));
+      Store.save();
+      location.hash = `#/s/${sec.id}`;
+    });
+  }
+
+  /* ---------- boot ---------- */
+  Store.load();
+  applyTheme();
+  window.addEventListener('hashchange', route);
+  window.addEventListener('pagehide', () => flushHook && flushHook());
+  document.addEventListener('visibilitychange', () => { if (document.hidden && flushHook) flushHook(); });
+  mathReady().then((ml) => {
+    const kb = ml && window.mathVirtualKeyboard;
+    if (kb && kb.addEventListener) {
+      kb.addEventListener('geometrychange', () => {
+        document.body.style.paddingBottom = (kb.visible ? kb.boundingRect.height : 0) + 'px';
+      });
+    }
+  });
+  route();
+})();

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Answer Checker Tests</title>
+  <style>
+    :root { --bg: #f6f5f0; --ink: #1c2230; --ok: #18875a; --bad: #c93a3a; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #11141b; --ink: #e8ebf2; --ok: #4cc48c; --bad: #ff8080; } }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; }
+    .pass { color: var(--ok); } .fail { color: var(--bad); font-weight: 700; }
+    code { font-size: 12px; }
+  </style>
+  <script src="js/mathparse.js"></script>
+  <script src="js/checkers.js"></script>
+  <script>window.M201 = { sections: {} };</script>
+  <script src="data/11.5.js"></script>
+  <script src="data/11.6.js"></script>
+  <script src="data/13.1.js"></script>
+  <script src="data/13.2.js"></script>
+  <script src="data/13.3.js"></script>
+  <script src="data/13.4.js"></script>
+  <script src="data/13.5.js"></script>
+  <script src="data/13.6.js"></script>
+</head>
+<body>
+  <h1>Answer checker self-test</h1>
+  <p id="summary"></p>
+  <div id="out"></div>
+  <script>
+    // Runs every sample input stored in the data files through the real checkers.
+    const out = document.getElementById('out');
+    let pass = 0, fail = 0;
+    const failures = [];
+    function run(sec, q, p, input, expectOk) {
+      let r;
+      try { r = Checkers.check(p.answer, Array.isArray(input) ? input : [input]); }
+      catch (e) { r = { ok: false, msg: 'ERROR: ' + e.message }; }
+      const good = !!r.ok === expectOk;
+      if (good) pass++; else { fail++; failures.push(`${sec.id} ${q.label} ${p.label || ''}: expected ${expectOk ? 'accept' : 'reject'} for ${JSON.stringify(input)} → ${r.ok} ${r.msg || ''}`); }
+    }
+    for (const sec of Object.values(M201.sections)) {
+      for (const q of sec.questions) {
+        q.parts.forEach((p) => {
+          const a = p.answer;
+          if (a.type === 'self') return;
+          if (a.type === 'choice') { run(sec, q, p, [a.correct], true); run(sec, q, p, [(a.correct + 1) % a.options.length], false); return; }
+          if (!a.tests) { fail++; failures.push(`${sec.id} ${q.label}: no tests`); return; }
+          a.tests.ok.forEach((t) => run(sec, q, p, t, true));
+          a.tests.no.forEach((t) => run(sec, q, p, t, false));
+        });
+      }
+    }
+    document.getElementById('summary').innerHTML = `<span class="${fail ? 'fail' : 'pass'}">${pass} passed, ${fail} failed</span>`;
+    out.innerHTML = failures.map((f) => `<div class="fail"><code>${f.replace(/</g, '&lt;')}</code></div>`).join('');
+    window.__testResult = { pass, fail, failures };
+  </script>
+</body>
+</html>
