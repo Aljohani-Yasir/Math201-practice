@@ -53,11 +53,12 @@
     return 'todo';
   }
   function sectionStats(sec) {
-    const c = { first: 0, second: 0, missed: 0, progress: 0, todo: 0, time: 0 };
+    const c = { first: 0, second: 0, missed: 0, progress: 0, todo: 0, time: 0, selfMarked: 0 };
     sec.questions.forEach((q) => {
       const st = Store.peek(sec.id, q.id);
       c[qStatus(st)]++;
       if (st) c.time += st.time || 0;
+      if (st && st.done && st.status === 'correct' && st.selfMarked) c.selfMarked++;
     });
     c.total = sec.questions.length;
     c.done = c.first + c.second + c.missed;
@@ -419,6 +420,7 @@
           ${p.prompt ? `<div class="pprompt">${p.prompt}</div>` : ''}
           <div class="pinput"></div>
           <div class="pfeed"></div>
+          <div class="pself" hidden></div>
         </div>
       </div>`;
 
@@ -488,20 +490,38 @@
       pad.destroy();
     };
 
+    // A part counts as right when the checker accepted it or the student marked it right
+    // after comparing with the correct answer (an equivalent form the checker missed).
+    const partOk = (i) => ps(i).ok === true || ps(i).selfOk === true;
+    const canSelfMark = (i) => q.parts[i].answer.type !== 'choice';
+
     function autoFinal() {
       return autoIdx.every((i) => ps(i).ok === true) || st.tries >= MAX_TRIES || st.revealed;
     }
-    function finalize() {
-      if (st.done || !autoFinal() || !selfIdx.every((i) => ps(i).self)) return;
-      const allOk = autoIdx.every((i) => ps(i).ok === true) && selfIdx.every((i) => ps(i).self === 'got');
-      if (!st.done) st.time = (st.time || 0) + (Date.now() - enteredAt);
-      st.done = true;
+    function computeStatus() {
+      const allOk = autoIdx.every(partOk) && selfIdx.every((i) => ps(i).self === 'got');
+      const selfMarked = autoIdx.some((i) => ps(i).selfOk && ps(i).ok !== true);
       st.status = allOk ? 'correct' : 'missed';
-      st.firstTry = allOk && st.tries <= 1 && !st.revealed;
-      Store.save();
+      st.selfMarked = allOk && selfMarked;
+      st.firstTry = allOk && st.tries <= 1 && (selfMarked || !st.revealed);
       const dot = app.querySelectorAll('.dot')[idx];
       dot.className = 'dot cur d-' + qStatus(st);
+    }
+    function finalize() {
+      if (st.done || !autoFinal() || !selfIdx.every((i) => ps(i).self)) return;
+      st.time = (st.time || 0) + (Date.now() - enteredAt);
+      st.done = true;
+      computeStatus();
+      Store.save();
       tick();
+    }
+    function setSelfOk(i, on) {
+      ps(i).selfOk = on;
+      if (st.done) computeStatus();
+      else finalize();
+      restoreMessage();
+      Store.save();
+      sync();
     }
 
     function message(kind, html) {
@@ -512,9 +532,11 @@
 
     function restoreMessage() {
       if (st.done) {
-        if (st.status === 'correct') message('ok', st.firstTry ? '✓ Correct!' : '✓ Correct on your second try.');
-        else message('bad', st.revealed && st.tries < MAX_TRIES && !autoIdx.every((i) => ps(i).ok) ? 'Solution shown — study the steps, then retry it later from your results page.' : 'Not this time — compare with the correct answer and the worked solution below.');
-      } else if (autoIdx.length && autoIdx.every((i) => ps(i).ok === true) && st.tries) {
+        if (st.status === 'correct' && st.selfMarked) message('ok', '✓ Counted as correct — you marked your answer as right.');
+        else if (st.status === 'correct') message('ok', st.firstTry ? '✓ Correct!' : '✓ Correct on your second try.');
+        else message('bad', (st.revealed && st.tries < MAX_TRIES && !autoIdx.every((i) => ps(i).ok) ? 'Solution shown — study the steps, then retry it later from your results page.' : 'Not this time — compare with the correct answer and the worked solution below.')
+          + (autoIdx.some((i) => canSelfMark(i) && !partOk(i)) ? '<div class="fb-sub">Was your answer actually right, just written in a different form? Use “My answer was correct” on that part.</div>' : ''));
+      } else if (autoIdx.length && autoIdx.every(partOk) && (st.tries || st.revealed)) {
         message('ok', '✓ Your answers are correct. Now mark the self-check part(s).');
       } else if (st.tries === 1 && !st.revealed) {
         message('warn', 'Not quite — you have <b>one more try</b>. Correct parts are locked in.');
@@ -552,10 +574,20 @@
         if (!ctl) return;
         const locked = P.ok === true || fin;
         ctl.lock(locked);
-        el.classList.toggle('ok', P.ok === true);
-        el.classList.toggle('bad', P.ok === false);
-        el.querySelector('.pfeed').textContent = P.msg || '';
+        el.classList.toggle('ok', partOk(i));
+        el.classList.toggle('self', P.selfOk === true && P.ok !== true);
+        el.classList.toggle('bad', P.ok === false && !P.selfOk);
+        el.querySelector('.pfeed').textContent = P.selfOk && P.ok !== true ? 'You marked this answer as correct.' : P.msg || '';
         if (fin) ctl.showCorrect();
+        // Once the correct answer is showing, let the student overrule the checker.
+        const box = el.querySelector('.pself');
+        const offer = fin && P.ok !== true && canSelfMark(i) && !ctl.empty();
+        box.hidden = !offer;
+        if (offer) {
+          box.innerHTML = P.selfOk
+            ? '<button type="button" class="btn small ghost self-undo">Undo</button>'
+            : '<button type="button" class="btn small self-ok">✓ My answer was correct</button><span class="muted small">Same answer in a different form? Compare with the correct answer below.</span>';
+        }
       });
       checkBtn.hidden = !autoIdx.length || fin;
       revealBtn.textContent = st.done || fin ? (solVisible ? 'Hide solution' : 'View worked solution') : 'Show solution';
@@ -627,8 +659,15 @@
       if (ps(i).self || st.revealed || (autoIdx.length && autoFinal() && autoIdx.some((j) => ps(j).ok !== true))) open();
     }
 
+    app.querySelector('.parts').addEventListener('click', (e) => {
+      const b = e.target.closest('.self-ok, .self-undo');
+      if (!b) return;
+      setSelfOk(Number(b.closest('.part').dataset.pi), b.classList.contains('self-ok'));
+    });
+
     checkBtn.addEventListener('click', () => {
       const pending = autoIdx.filter((i) => ps(i).ok !== true);
+      if (!pending.length || autoFinal()) return;
       if (pending.some((i) => !ctrls[i] || ctrls[i].empty())) {
         message('warn', 'Fill in every answer box first (or use “Show solution”).');
         return;
@@ -718,7 +757,7 @@
               <div class="stat s-missed"><b>${s.missed}</b><span>Missed</span></div>
               <div class="stat"><b>${s.todo + s.progress}</b><span>Not finished</span></div>
             </div>
-            <p class="muted small">Time spent: ${fmtTime(s.time)}</p>
+            <p class="muted small">Time spent: ${fmtTime(s.time)}${s.selfMarked ? ` · ${s.selfMarked} question${s.selfMarked > 1 ? 's' : ''} marked correct by you` : ''}</p>
           </div>
         </section>
         ${review.length ? `<h2 class="h-sm">Questions to review</h2><ol class="qlist">${review.map(item).join('')}</ol>` : s.done ? '<p class="card pad-msg">No mistakes to review. 🎉</p>' : ''}

@@ -341,10 +341,20 @@
     },
   };
 
+  /* Students often type the label too ("D = 4.49", "f_x = 2x", "θ ≈ 55.5"):
+     for value answers, grade what comes after the last = or ≈. */
+  const VALUE_TYPES = new Set(['number', 'expr', 'vector', 'point', 'line', 'differential']);
+  function stripLabel(v) {
+    if (typeof v !== 'string') return v;
+    const pieces = v.split(/=|\\approx(?![a-zA-Z])|≈/);
+    const last = pieces[pieces.length - 1];
+    return pieces.length > 1 && pieces[0].trim() && last.trim() ? last : v;
+  }
+
   function check(spec, vals) {
     const fn = checkers[spec.type];
     if (!fn) throw new Error('Unknown answer type ' + spec.type);
-    return fn(spec, vals);
+    return fn(spec, VALUE_TYPES.has(spec.type) ? vals.map(stripLabel) : vals);
   }
 
   global.Checkers = { check, UserError, vec: { sub, dot, norm, cross } };

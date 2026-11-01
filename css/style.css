@@ -222,6 +222,11 @@ a.scard:hover { text-decoration: none; transform: translateY(-2px); border-color
 .part.ok .pfeed { color: var(--ok); }
 .part.bad .pfeed { color: var(--bad); }
 .part.ok .pinput::after { content: '✓ Correct'; display: block; margin-top: 6px; font-size: 0.85rem; font-weight: 700; color: var(--ok); }
+.part.self .pinput::after { content: none; }
+.pself { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 10px; }
+.pself[hidden] { display: none; }
+.self-ok { border-color: var(--ok); color: var(--ok); background: var(--surface); }
+.fb-sub { margin-top: 6px; font-weight: 500; font-size: 0.9rem; }
 .irow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .irow:last-child { margin-bottom: 0; }
 .irow .pre, .irow .post { flex: none; font-size: 1.05rem; color: var(--ink-2); }
