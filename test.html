@@ -23,6 +23,16 @@
   <script src="data/13.4.js"></script>
   <script src="data/13.5.js"></script>
   <script src="data/13.6.js"></script>
+  <script src="data/13.7.js"></script>
+  <script src="data/13.8.js"></script>
+  <script src="data/13.9.js"></script>
+  <script src="data/13.10.js"></script>
+  <script src="data/14.1.js"></script>
+  <script src="data/14.2.js"></script>
+  <script src="data/14.3.js"></script>
+  <script src="data/14.6.js"></script>
+  <script src="data/11.7.js"></script>
+  <script src="data/14.7.js"></script>
 </head>
 <body>
   <h1>Answer checker self-test</h1>
@@ -40,11 +50,43 @@
       const good = !!r.ok === expectOk;
       if (good) pass++; else { fail++; failures.push(`${sec.id} ${q.label} ${p.label || ''}: expected ${expectOk ? 'accept' : 'reject'} for ${JSON.stringify(input)} → ${r.ok} ${r.msg || ''}`); }
     }
+    // Multiple choice: options must be distinct, and when the data gives a `verify` spec,
+    // the real checker must accept choices[0] and reject every distractor.
+    function toVals(type, s) {
+      if (!['point', 'vector', 'line'].includes(type)) return [s];
+      let t = s.replace(/\\left|\\right/g, '').replace(/\\[,;: ]/g, '').replace(/\\langle|\\rangle/g, '').trim();
+      if (t[0] === '(' && t[t.length - 1] === ')') t = t.slice(1, -1);
+      const parts = []; let depth = 0, cur = '';
+      for (const ch of t) {
+        if ('({['.includes(ch)) depth++;
+        if (')}]'.includes(ch)) depth--;
+        if (ch === ',' && depth === 0) { parts.push(cur.trim()); cur = ''; } else cur += ch;
+      }
+      parts.push(cur.trim());
+      return parts;
+    }
+    function checkMcq(sec, q, p) {
+      const a = p.answer, tag = `${sec.id} ${q.label} ${p.label || ''}`;
+      const bad = (m) => { fail++; failures.push(`${tag}: ${m}`); };
+      if (!Array.isArray(a.choices) || a.choices.length < 3) return bad('needs at least 3 choices');
+      if (new Set(a.choices.map((c) => c.replace(/\s+/g, ''))).size !== a.choices.length) return bad('duplicate choices');
+      if (a.choices.some((c) => c.includes('${'))) return bad('unexpanded ${ in a choice');
+      pass++;
+      if (!a.verify) return;
+      a.choices.forEach((c, i) => {
+        let r;
+        try { r = Checkers.check(a.verify, toVals(a.verify.type, c)); }
+        catch (e) { r = { ok: false, err: e.message }; }
+        if (i === 0 ? r.ok : !r.ok) pass++;
+        else bad(i === 0 ? `correct choice rejected: ${c} ${r.err || r.msg || ''}` : `distractor ${i} accepted: ${c}`);
+      });
+    }
     for (const sec of Object.values(M201.sections)) {
       for (const q of sec.questions) {
         q.parts.forEach((p) => {
           const a = p.answer;
           if (a.type === 'self') return;
+          if (a.type === 'mcq') { checkMcq(sec, q, p); return; }
           if (a.type === 'choice') { run(sec, q, p, [a.correct], true); run(sec, q, p, [(a.correct + 1) % a.options.length], false); return; }
           if (!a.tests) { fail++; failures.push(`${sec.id} ${q.label}: no tests`); return; }
           a.tests.ok.forEach((t) => run(sec, q, p, t, true));

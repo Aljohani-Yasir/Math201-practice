@@ -254,6 +254,12 @@
       return { ok: used >= 4 };
     },
 
+    /* Multiple choice: the data lists the right answer first. */
+    mcq(spec, vals) {
+      if (vals[0] == null) throw new UserError('Choose one option.');
+      return { ok: Number(vals[0]) === 0 };
+    },
+
     choice(spec, vals) {
       if (vals[0] == null) throw new UserError('Choose one option.');
       return { ok: Number(vals[0]) === spec.correct };

@@ -1,6 +1,10 @@
 # MATH 201 Practice
 
-Practice site for the MATH 201 Major Exam 2 suggested problems (sections 11.5, 11.6, 13.1–13.6): a writing pad for each problem, instant answer checking with one retry, and worked solutions.
+Practice site for the MATH 201 suggested problems: a writing pad for each problem, instant answer checking with one retry, and worked solutions.
+
+- **Final exam, new material** (13.7–13.10, 14.1–14.3, 14.6, 11.7, 14.7): 150 problems, all multiple choice. `choices[0]` in each data file is the right answer; the page shuffles the options.
+- **Major Exam 2** (11.5, 11.6, 13.1–13.6): 138 problems with typed answers.
+- **Exam mix** (`#/exam`): a timed practice test drawn from the sections a student picks, graded at the end.
 
 It is a static site — no build step and no server code. Open `index.html` through any web server.
 
