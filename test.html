@@ -33,6 +33,8 @@
   <script src="data/14.6.js"></script>
   <script src="data/11.7.js"></script>
   <script src="data/14.7.js"></script>
+  <script src="data/mcq-major2.js"></script>
+  <script src="js/mcq-convert.js"></script>
 </head>
 <body>
   <h1>Answer checker self-test</h1>
@@ -73,11 +75,20 @@
       if (a.choices.some((c) => c.includes('${'))) return bad('unexpanded ${ in a choice');
       pass++;
       if (!a.verify) return;
+      // Choices converted from typed answers (mcq-convert.js) may carry set notation or units
+      // that the original checker never saw; strip them, and require every choice to be readable.
+      const prep = (type, c) => {
+        let s = c.replace(/\\text\{[^}]*\}(\^\{?\d\}?)?/g, (m) => (/does not exist/i.test(m) ? m : ''))
+          .replace(/\\%|\\Omega/g, '').trim();
+        if (type === 'region') s = s.replace(/^\\\{\s*\([^)]*\)\s*:\s*(\\ )?/, '').replace(/\\\}\s*$/, '').replace(/\\ /g, '');
+        return s;
+      };
       a.choices.forEach((c, i) => {
         let r;
-        try { r = Checkers.check(a.verify, toVals(a.verify.type, c)); }
+        try { r = Checkers.check(a.verify, toVals(a.verify.type, a.from ? prep(a.verify.type, c) : c)); }
         catch (e) { r = { ok: false, err: e.message }; }
-        if (i === 0 ? r.ok : !r.ok) pass++;
+        if (a.from && r.err) bad(`choice ${i} unreadable: ${c} (${r.err})`);
+        else if (i === 0 ? r.ok : !r.ok) pass++;
         else bad(i === 0 ? `correct choice rejected: ${c} ${r.err || r.msg || ''}` : `distractor ${i} accepted: ${c}`);
       });
     }

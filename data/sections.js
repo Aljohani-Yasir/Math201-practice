@@ -41,7 +41,7 @@ window.M201.exams = [
   {
     id: 'major2',
     title: 'Major Exam 2',
-    note: 'Sections 11.5 – 13.6',
+    note: 'Sections 11.5 – 13.6 · multiple choice',
     groups: [
       {
         chapter: 11,

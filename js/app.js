@@ -123,6 +123,8 @@
   /* ---------- math input fields ---------- */
   let mathReadyP = null;
   function mathReady() {
+    // Every answer is picked now, so the page no longer loads MathLive: don't wait for it.
+    if (!mathReadyP && !document.querySelector('script[src*="mathlive"]')) mathReadyP = Promise.resolve(false);
     if (!mathReadyP) {
       mathReadyP = Promise.race([
         customElements.whenDefined('math-field').then(() => {
@@ -257,7 +259,7 @@
       get() { return pick ? [choiceIdx] : fields.map((f) => String(f.value || '').trim()); },
       set(vals) {
         if (!vals) return;
-        if (pick) select(vals[0]);
+        if (pick) select(Number.isInteger(vals[0]) ? vals[0] : null); // ignore a typed answer saved before a part became multiple choice
         else fields.forEach((f, i) => { if (vals[i] != null) f.value = vals[i]; });
       },
       lock(on) {
@@ -287,7 +289,8 @@
   }
 
   function mcqHTML(a, oi) {
-    return a.text ? a.choices[oi] : `\\(\\displaystyle ${a.choices[oi]}\\)`;
+    // Escape < and > so a choice such as -1<x+y<1 is not read as an HTML tag (KaTeX reads the text back).
+    return a.text ? a.choices[oi] : `\\(\\displaystyle ${a.choices[oi].replace(/</g, '&lt;').replace(/>/g, '&gt;')}\\)`;
   }
   /* A shuffle that is the same every time for the same key (so a saved answer keeps its letter). */
   function shuffledOrder(n, key) {
@@ -368,7 +371,7 @@
       solved += s.done;
       const pct = Math.round((s.done / s.total) * 100);
       const status = s.done === s.total ? `Score ${Math.round((s.correct / s.total) * 100)}%` : s.done ? `${s.done} / ${s.total} done` : 'Not started';
-      const mcq = sec.questions.every((q) => q.parts.every((p) => p.answer.type === 'mcq' || p.answer.type === 'choice'));
+      const mcq = sec.questions.every((q) => q.parts.every((p) => ['mcq', 'choice', 'self'].includes(p.answer.type)));
       return `<a class="scard ${ch}" href="#/s/${sec.id}">
         <div class="snum">${sec.id}${mcq ? '<span class="mcq-tag">MCQ</span>' : ''}</div>
         <div class="stitle">${esc(sec.title)}</div>
@@ -396,7 +399,7 @@
           <div>
             <div class="eyebrow">MATH 201 · Suggested problems</div>
             <h1>Practice it. Check it. Learn from every step.</h1>
-            <p class="lede">Work each problem on the writing pad with your pen, pick or type the final answer, and get instant feedback — with a worked solution whenever you need it.</p>
+            <p class="lede">Work each problem on the writing pad with your pen, pick the final answer, and get instant feedback — with a worked solution whenever you need it.</p>
           </div>
           <div class="hero-ring">${ring(pct, 96)}<div class="hero-ring-t"><b>${solved}</b><span>of ${total} done</span></div></div>
         </section>

@@ -32,6 +32,9 @@
     });
     s = s.replace(/\\(left|right|mleft|mright|bigl|bigr|Bigl|Bigr|big|Big)(?![a-zA-Z])/g, '');
     s = s.replace(/\\(dfrac|tfrac|cfrac)(?![a-zA-Z])/g, '\\frac');
+    // LaTeX shorthand without braces: \frac14 means \frac{1}{4}, \sqrt2 means \sqrt{2}.
+    s = s.replace(/\\frac\s*([0-9a-zA-Z])\s*([0-9a-zA-Z])/g, '\\frac{$1}{$2}');
+    s = s.replace(/\\sqrt\s*([0-9])/g, '\\sqrt{$1}');
     s = s.replace(/\\(cdot|times|ast)(?![a-zA-Z])/g, '*').replace(/\\div(?![a-zA-Z])/g, '/');
     s = s.replace(/\\(quad|qquad)(?![a-zA-Z])/g, ' ').replace(/\\[,;:! ]/g, ' ').replace(/~/g, ' ');
     s = s.replace(/\\lbrack(?![a-zA-Z])/g, '[').replace(/\\rbrack(?![a-zA-Z])/g, ']');
